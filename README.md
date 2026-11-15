@@ -21,13 +21,17 @@ breakage is evidence, not a dead end.
 
 ```bash
 npm install
-npm run build                 # emits dist/v1.0.0/
+npm run build                 # emits dist/
 npm run verify                # runs the platform's own preflight checks
 ```
 
 `npm run verify` invokes `flow-verify-bundle` from `@netsapiens/flow-sdk` —
 the same checks the platform runs when a version is submitted, so a pass here
 means a pass there.
+
+The build writes the flow-sdk 0.4 **build stamp** into `remoteEntry.js`, and the
+Pages workflow keeps the previous two releases' chunks live. Both are described
+in [PUBLISHING.md](PUBLISHING.md).
 
 ## The SRI tamper test
 
@@ -49,7 +53,7 @@ To tamper:
 
 ```bash
 # Append a byte to a chunk that carries an integrity value, then reload the page.
-printf '\n//tampered\n' >> dist/v1.0.0/<chunk>.js
+printf '\n//tampered\n' >> dist/<chunk>.js
 ```
 
 Expected: `remoteEntry.js` still executes (its own pin still matches) while the
@@ -67,7 +71,7 @@ The `/apps/sdk-testapp` page carries a live-data bench, driven by the `streams`
 section of `src/integration/zones.manifest.json`:
 
 1. **SDK checks** — the bundle was built against the Flow SDK version the manifest
-   names (`sdkVersion`, 0.3.7), every `sdk.streams` method of the 0.3.x contract
+   names (`sdkVersion`, 0.3.8), every `sdk.streams` method of the 0.3.x contract
    is present, `sdk.sendNotification` is there, and the 0.2.x stream API is gone.
 2. **Subscribe** opens seven streams covering every grant a normal user can hold:
    presence, own user record, device registration, own extension's calls, own

@@ -198,18 +198,26 @@ function triggerUpdate(ctx) {
   return triggerInFlight;
 }
 
+// ⚠️ EACH PATH IS WRITTEN INLINE, three times over, on purpose. The platform's
+// analyser derives this version's declared API resources from the literal path
+// at each api.get/put call site: a template literal with placeholders only in id
+// positions declares `/domains/*/users/*`. A path held in a variable (or built
+// with '+') declares nothing, the verifier warns `api-path-not-literal`, and
+// once per-app API scope is enforced the proxy refuses the call. Factoring the
+// path back into a constant reintroduces exactly that.
 async function runTrigger(ctx) {
-  const path = '/domains/' + ctx.user.domain + '/users/' + ctx.user.extension;
-  const current = await ctx.api.get(path);
+  const domain = ctx.user.domain;
+  const ext = ctx.user.extension;
+  const current = await ctx.api.get(`/domains/${domain}/users/${ext}`);
   const original = (current && current['status-message']) || '';
   const marker = 'sdk-testapp ' + new Date().toISOString();
   try {
-    await ctx.api.put(path, { 'status-message': marker });
+    await ctx.api.put(`/domains/${domain}/users/${ext}`, { 'status-message': marker });
     await new Promise(function (resolve) {
       setTimeout(resolve, 3000);
     });
   } finally {
-    await ctx.api.put(path, { 'status-message': original });
+    await ctx.api.put(`/domains/${domain}/users/${ext}`, { 'status-message': original });
   }
   return marker;
 }

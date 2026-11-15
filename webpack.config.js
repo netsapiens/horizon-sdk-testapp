@@ -7,7 +7,25 @@
 const path = require('path');
 const ModuleFederationPlugin = require('webpack/lib/container/ModuleFederationPlugin');
 const { SubresourceIntegrityPlugin } = require('webpack-subresource-integrity');
+const webpack = require('webpack');
+const pkg = require('./package.json');
 
+// The flow-app build stamp (flow-sdk 0.4): the platform reads the app's name,
+// version and author from a banner at the top of remoteEntry.js when a version
+// is deployed, instead of from anything typed into Registered Apps. The banner
+// is inside the bytes the integrity pin covers.
+//
+// JSON.stringify drops an undefined value without a word, so a package.json
+// missing a field would build a stamp the platform registers with a blank.
+// Refuse to build instead.
+const stamp = { name: pkg.name, version: pkg.version, author: pkg.author };
+for (const [field, value] of Object.entries(stamp)) {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(
+      `package.json "${field}" must be a non-empty string for the flow-app build stamp, got ${JSON.stringify(value)}`,
+    );
+  }
+}
 
 module.exports = (_env, argv) => ({
   mode: argv.mode || 'production',
@@ -74,6 +92,18 @@ module.exports = (_env, argv) => ({
         // Fallback retained deliberately — this is the shape that ships.
         loglevel: { singleton: true, requiredVersion: '^1.9.2' },
       },
+    }),
+    // ⚠️ THE STAGE IS NOT OPTIONAL. BannerPlugin's default stage runs before
+    // the minifier, which extracts `/*!` comments into remoteEntry.js.LICENSE.txt,
+    // so the stamp vanishes from the entry and flow-verify-bundle reports
+    // `app-manifest`. Running at SUMMARIZE instead keeps the banner but writes it
+    // after the source map, shifting every mapped line by one. One past
+    // OPTIMIZE_SIZE is after the minifier and before DEV_TOOLING writes the maps.
+    new webpack.BannerPlugin({
+      banner: `/*! flow-app ${JSON.stringify(stamp)} */`,
+      raw: true,
+      test: /remoteEntry\.js$/,
+      stage: webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1,
     }),
     new SubresourceIntegrityPlugin({ hashFuncNames: ['sha384'] }),
   ],

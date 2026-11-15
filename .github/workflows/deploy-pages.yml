@@ -125,6 +125,15 @@ jobs:
           fi
           echo "manifest and package.json agree: $PKG"
 
+      # ⚠️ KEEP THE PREVIOUS RELEASES' CHUNKS. deploy-pages replaces the whole
+      # site, so without this step the old hashed chunks vanish the moment the new
+      # entry goes live, and a session that loaded the old remoteEntry.js 404s the
+      # first time it lazy-loads one. The script only adds files missing from
+      # dist/ (never overwrites), and runs AFTER `npm run verify`, so the carried
+      # files are never mistaken for part of this build. See the script header.
+      - name: Carry forward the previous releases' chunks
+        run: node scripts/carry-forward-chunks.mjs dist "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+
       # webpack emits _-prefixed files that Jekyll would strip.
       - name: Disable Jekyll
         run: touch dist/.nojekyll

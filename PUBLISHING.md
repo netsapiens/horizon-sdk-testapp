@@ -47,15 +47,93 @@ the Pages deploy, and only then merge the suite's fixture sync.
 | 4 | Source maps with `sourcesContent` | `devtool: 'source-map'`, and do **not** set `noSources` |
 | 5 | Submit through the API | Automatic — the Registered Apps UI submits on save |
 | 6 | Expose the module as `./App` | `exposes: { './App': ... }` — the host requests this exact name |
-| 7 | SDK bundled, not shared | never put `@netsapiens/horizon-sdk` in webpack `shared` |
+| 7 | SDK bundled, not shared | never put `@netsapiens/flow-sdk` in webpack `shared` |
+| 8 | Build stamp: name, version, author | `webpack.BannerPlugin` writing `/*! flow-app {…} */` into `remoteEntry.js` |
+| 9 | API paths written inline | every `api.get/put/…` call takes a literal or template-literal path |
+| 10 | Previous releases' chunks stay live | `scripts/carry-forward-chunks.mjs`, run by the Pages workflow |
 
-3, 4, 6 and 7 are checked before publishing (`npm run verify`, and CI). 1 is
-enforced by the CI version guard. 2 cannot be checked from a local build.
+3, 4, 6, 7, 8 and 9 are checked before publishing (`npm run verify`, and CI).
+1 is enforced by the CI version guard. 2 cannot be checked from a local build.
+10 happens at deploy time and is described below.
 
 ⚠️ **Requirement 6 is not hypothetical.** An earlier version of this app exposed
 `'./mod'`, passed every check, and could never render: the host asks the container
 for `'./App'` and nothing else. A bundle can be perfectly verified and still be
 unloadable.
+
+---
+
+## The build stamp (flow-sdk 0.4)
+
+The platform reads the app's **name, version and author** from a banner at the
+top of `remoteEntry.js` when a version is deployed:
+
+```
+/*! flow-app {"name":"horizon-sdk-testapp","version":"2.3.0","author":"NetSapiens"} */
+```
+
+`webpack.config.js` builds it from `package.json` and refuses to build if any of
+the three is missing. The banner is inside the bytes the integrity pin covers, so
+the version the platform records is the version that was built: nobody types it
+into Registered Apps.
+
+⚠️ **The plugin's `stage` is load-bearing.** It must be
+`PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE + 1`:
+
+- at BannerPlugin's default stage the minifier then extracts every `/*!` comment
+  into `remoteEntry.js.LICENSE.txt`, the entry ships without a stamp, and
+  `npm run verify` reports `app-manifest`;
+- at `SUMMARIZE` the banner survives but is written after the source map, so
+  every mapped line is off by one and positional attribution of a finding points
+  at the wrong source line.
+
+Without a stamp the platform keeps its own number for the version and records no
+author. It warns today and becomes a requirement in a later release.
+
+---
+
+## API paths are declared by the build
+
+The platform derives the API collections a version may reach from the paths at
+its `api.get` / `api.put` / … call sites. Only paths it can read count:
+
+```js
+ctx.api.get(`/domains/${domain}/users/${ext}`)   // declares /domains/*/users/*
+const path = '/domains/' + domain + '/users/' + ext;
+ctx.api.get(path)                                // declares nothing: api-path-not-literal
+```
+
+Write the path at the call, with placeholders only where an id goes.
+`src/integration/streams.js` repeats its path three times for this reason. Scope
+enforcement is warn-first: the host logs a `[flow-sdk]` line for a call outside
+the declared resources. Once the platform's `api_scope_enforcement` setting is
+switched to enforce, the proxy refuses that call. A host with the flow-sdk 0.4 changes also refuses
+outright any path carrying a query string or fragment.
+
+---
+
+## Keeping the previous releases' chunks
+
+`actions/deploy-pages` replaces the whole site, so a release deletes every file
+it does not ship. `remoteEntry.js` is meant to be replaced, but a session that
+loaded the old entry still lazy-loads chunks under the **old** hashed names, the
+first time it needs `heavy.js` or a shared-module fallback. If those files are
+gone the load 404s, and that session breaks until a reload.
+
+Each deploy therefore publishes `release-files.json`, which lists the hashed
+chunks of this release and the two before it. Before uploading, the workflow
+runs `scripts/carry-forward-chunks.mjs`, which:
+
+1. reads the live `release-files.json`. If there isn't one, it is the first
+   deploy under this scheme and nothing is carried;
+2. downloads each listed chunk that `dist/` does not already have. It adds
+   files and never overwrites one: an overwrite would publish old bytes under a
+   name the new entry pins;
+3. writes the new list.
+
+It runs after `npm run verify`, so carried files are never judged as part of
+this build. Source maps are not carried. The platform reads them only from the
+release being deployed.
 
 ---
 
@@ -128,15 +206,25 @@ npm run build
 npm run verify
 ```
 
-`npm run verify` runs the checker shipped in `@netsapiens/horizon-sdk`, so it needs
-no path outside this repo.
+`npm run verify` runs `flow-verify-bundle`, the checker shipped in
+`@netsapiens/flow-sdk`, so it needs no path outside this repo. It runs the same
+rule table as the platform's analyser.
 
-⚠️ It invokes the script with `node` rather than `npx horizon-verify-bundle`. In
-0.2.0 the packaged bin silently no-ops — its main-module guard compared the
-basename of `argv[1]` against `verify-bundle`, which is false when npm links it as
-`horizon-verify-bundle`, so the CLI never ran and exited 0. Fixed in 0.2.1; once
-this repo is on 0.2.1 both this script and the CI step can become
-`npx horizon-verify-bundle ./dist`.
+Expect a few `note` lines on a clean build: `raw-web-storage`, `sdk-debug-hooks`,
+`computed-global-access` and `react-internals`. All of them point inside
+`node_modules` (the SDK, loglevel, React), not at this app's code. They are
+monitored rules: recorded on the verdict, not applied to it. One `warn` is also
+expected, `undeclared-files` for `main.<hash>.js`, the entry that breaks the
+integrity cycle (see `webpack.config.js`). The platform never fetches that file.
+
+To check against an SDK branch that is not published yet, pack it and install
+the tarball without saving it:
+
+```bash
+(cd ../netsapiens-monorepo/packages/flow-sdk && pnpm run build && npm pack --pack-destination /tmp)
+npm install --no-save /tmp/netsapiens-flow-sdk-<version>.tgz
+npm run build && npm run verify
+```
 
 ---
 
