@@ -53,9 +53,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The version guard below compares this build against the previous
-          # commit's, so it needs one commit of history beyond HEAD.
-          fetch-depth: 2
+          # The version guard below compares this build against the commit
+          # main was at before this push, which can be several commits back.
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -86,8 +86,18 @@ jobs:
       # a stable URL keeps no history to diff against — the live bytes are simply
       # whatever shipped last.
       - name: Refuse to ship changed bytes under an unchanged version
+        env:
+          # The tip of main before this push. Comparing against HEAD~1 instead
+          # refused a push of two commits whose first one bumped the version.
+          # Empty or all zeros on a manual run or a new branch: fall back to HEAD~1.
+          BEFORE: ${{ github.event.before }}
         run: |
-          PREV_VERSION=$(git show HEAD~1:package.json 2>/dev/null | node -p "try{JSON.parse(require('fs').readFileSync(0,'utf8')).version}catch(e){''}" || echo "")
+          BASE=HEAD~1
+          if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            BASE="$BEFORE"
+          fi
+          echo "comparing against $BASE"
+          PREV_VERSION=$(git show "$BASE":package.json 2>/dev/null | node -p "try{JSON.parse(require('fs').readFileSync(0,'utf8')).version}catch(e){''}" || echo "")
           THIS_VERSION=$(node -p "require('./package.json').version")
 
           if [ -z "$PREV_VERSION" ]; then
@@ -101,7 +111,7 @@ jobs:
 
           # Same version. That is only acceptable if this push cannot have changed
           # the emitted bundle. Anything under src/ or the build config can.
-          if git diff --quiet HEAD~1 HEAD -- src webpack.config.js package.json package-lock.json; then
+          if git diff --quiet "$BASE" HEAD -- src webpack.config.js package.json package-lock.json; then
             echo "version unchanged ($THIS_VERSION), but nothing that affects the bundle changed either."
             exit 0
           fi
