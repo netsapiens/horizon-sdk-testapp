@@ -210,10 +210,11 @@ npm run verify
 `@netsapiens/flow-sdk`, so it needs no path outside this repo. It runs the same
 rule table as the platform's analyser.
 
-Expect a few `note` lines on a clean build: `raw-web-storage`, `sdk-debug-hooks`,
-`computed-global-access` and `react-internals`. All of them point inside
-`node_modules` (the SDK, loglevel, React), not at this app's code. They are
-monitored rules: recorded on the verdict, not applied to it. One `warn` is also
+Expect two `note` lines on a clean build: `raw-web-storage`, pointing inside
+`loglevel`, and `react-internals`, pointing inside React. Both are in
+`node_modules`, not this app's code, and both are monitored rules: recorded on
+the verdict, not applied to it. Since flow-sdk 0.4.0 the SDK itself raises none;
+a note pointing into `@netsapiens/flow-sdk` means an older SDK is installed. One `warn` is also
 expected, `undeclared-files` for `main.<hash>.js`, the entry that breaks the
 integrity cycle (see `webpack.config.js`). The platform never fetches that file.
 

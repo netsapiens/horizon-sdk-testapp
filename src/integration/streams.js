@@ -162,6 +162,11 @@ function sdkChecks(sdk) {
   // the wrong package, or the wrong version of it.
   // 0.3.7: an app raises a platform notification with a plain call.
   add('sdk.sendNotification present', sdk && typeof sdk.sendNotification === 'function');
+  // 0.4.0: the app sets the SDK's log level; nothing reads it from storage.
+  add(
+    'sdk.setLogLevel / getLogLevel present',
+    sdk && typeof sdk.setLogLevel === 'function' && typeof sdk.getLogLevel === 'function',
+  );
   add(
     '0.2.x stream API removed',
     sdk && typeof sdk.subscribeToStream !== 'function' && typeof sdk.subscribeToCallEvents !== 'function',

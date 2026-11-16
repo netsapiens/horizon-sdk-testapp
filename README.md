@@ -71,7 +71,7 @@ The `/apps/sdk-testapp` page carries a live-data bench, driven by the `streams`
 section of `src/integration/zones.manifest.json`:
 
 1. **SDK checks** — the bundle was built against the Flow SDK version the manifest
-   names (`sdkVersion`, 0.3.8), every `sdk.streams` method of the 0.3.x contract
+   names (`sdkVersion`, 0.4.0), every `sdk.streams` method of the 0.3.x contract
    is present, `sdk.sendNotification` is there, and the 0.2.x stream API is gone.
 2. **Subscribe** opens seven streams covering every grant a normal user can hold:
    presence, own user record, device registration, own extension's calls, own
