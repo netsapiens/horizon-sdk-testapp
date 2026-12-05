@@ -125,6 +125,38 @@ host refuses it (the capability switched off in SDK Settings, or a host or
 server without app notifications), the browser console says why and
 nothing arrives.
 
+## Deploying to the platform from CI
+
+Publishing to Pages is only half a release: until Deploy is called, the platform
+keeps enforcing the previous bytes' hash against the new ones at the same URL.
+When the credentials below are configured, the Pages workflow calls it
+itself: its `platform-deploy` job runs after the Pages deploy on every push that
+bumped the version (and on every manual run), polls
+`<pages-url>/remoteEntry.js` until it serves the exact bytes this run built (up
+to 20 minutes, which covers the Pages edge cache), then calls Deploy once:
+
+```
+POST <FLOW_API_BASE_URL>/ns-api/v2/ui-extensions/registry/<FLOW_APP_ID>/deploy
+Authorization: Bearer <FLOW_API_TOKEN>
+{}
+```
+
+The job **fails** when Deploy answers `unchanged` after a version bump: that
+answer means the bytes the platform fetched hash to the pin already in force, so
+it still sees the old bundle and submitted nothing. It also fails on a version
+that was not promoted (`rejected`), and on any non-2xx answer. On a manual run
+without a bump, `unchanged` is reported as "already up to date".
+
+| Name                | Kind                | Value                                                                                                 |
+| ------------------- | ------------------- | ----------------------------------------------------------------------------------------------------- |
+| `FLOW_API_TOKEN`    | repository secret   | A Flow API bearer token for a reseller-or-above account (the registry routes refuse anything less).   |
+| `FLOW_API_BASE_URL` | repository variable | The Flow server origin, e.g. `https://flow.example.com` (no `/ns-api` suffix).                        |
+| `FLOW_APP_ID`       | repository variable | Optional. The registry id; defaults to `minimal-remote`, the kebab-case form of the `webpack_module`. |
+
+Without `FLOW_API_TOKEN` or `FLOW_API_BASE_URL` the job skips its steps and
+leaves a notice on the run saying what to configure; press **Deploy** by hand
+until then. The token is never written to the log.
+
 ## What this app is not
 
 Not a reference for partners — that is `flow-sdk-demo` (formerly `horizon-sdk-demo`), which is a realistic

@@ -50,6 +50,11 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      # Read by platform-deploy: whether this push moved the version, and the
+      # hash of the remoteEntry.js it built, to know when the CDN serves it.
+      bumped: ${{ steps.guard.outputs.bumped }}
+      entry-sha256: ${{ steps.entry.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,6 +69,10 @@ jobs:
 
       - run: npm ci
       - run: npm run build
+
+      - name: Record the built remoteEntry.js hash
+        id: entry
+        run: echo "sha256=$(sha256sum dist/remoteEntry.js | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       # The full contract checker shipped in @netsapiens/flow-sdk, run through its
       # `flow-verify-bundle` bin. Catching a violation here beats a rejected
@@ -86,6 +95,7 @@ jobs:
       # a stable URL keeps no history to diff against — the live bytes are simply
       # whatever shipped last.
       - name: Refuse to ship changed bytes under an unchanged version
+        id: guard
         env:
           # The tip of main before this push. Comparing against HEAD~1 instead
           # refused a push of two commits whose first one bumped the version.
@@ -99,6 +109,7 @@ jobs:
           echo "comparing against $BASE"
           PREV_VERSION=$(git show "$BASE":package.json 2>/dev/null | node -p "try{JSON.parse(require('fs').readFileSync(0,'utf8')).version}catch(e){''}" || echo "")
           THIS_VERSION=$(node -p "require('./package.json').version")
+          if [ "$PREV_VERSION" != "$THIS_VERSION" ]; then echo "bumped=true" >> "$GITHUB_OUTPUT"; fi
 
           if [ -z "$PREV_VERSION" ]; then
             echo "No previous package.json (first build?) — nothing to compare."
@@ -158,6 +169,97 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # Publishing is only half a release. Until the platform is told, it goes on
+  # enforcing the previous bytes' hash against the new ones at the same URL, and
+  # every host fails its integrity check in silence. This job presses Deploy
+  # (POST /ns-api/v2/ui-extensions/registry/<id>/deploy) once Pages serves the
+  # new remoteEntry.js. The endpoint is idempotent by bytes: when what it fetches
+  # hashes to the pin already in force it answers `unchanged` and submits
+  # nothing, which after a version bump means it read the old bundle — so that
+  # answer fails the job instead of passing as "already up to date".
+  platform-deploy:
+    needs: [build, deploy]
+    # A push that kept the version shipped no new bytes (the guard refuses
+    # anything else), so there is nothing to submit. A manual run always submits.
+    if: needs.build.outputs.bumped == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {}
+    env:
+      FLOW_API_BASE_URL: ${{ vars.FLOW_API_BASE_URL }}
+      FLOW_API_TOKEN: ${{ secrets.FLOW_API_TOKEN }}
+      # The registry id: the kebab-case form of the ModuleFederationPlugin name
+      # (`appId` in src/integration/zones.manifest.json).
+      FLOW_APP_ID: ${{ vars.FLOW_APP_ID || 'minimal-remote' }}
+      PAGE_URL: ${{ needs.deploy.outputs.page_url }}
+      ENTRY_SHA256: ${{ needs.build.outputs.entry-sha256 }}
+      BUMPED: ${{ needs.build.outputs.bumped }}
+    steps:
+      - name: Check the platform credentials are configured
+        id: creds
+        run: |
+          if [ -z "$FLOW_API_TOKEN" ] || [ -z "$FLOW_API_BASE_URL" ]; then
+            echo "::notice title=Platform deploy skipped::Pages is live, but the platform was not told to re-verify it, so it still pins the previous bytes. To submit automatically, add the repository secret FLOW_API_TOKEN (a Flow API bearer token allowed to deploy this app) and the repository variable FLOW_API_BASE_URL (the Flow server origin, e.g. https://flow.example.com). FLOW_APP_ID is optional (defaults to $FLOW_APP_ID). Until then, press Deploy on the app's row in Registered Apps."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::add-mask::$FLOW_API_BASE_URL"
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      # The platform hashes whatever it fetches the moment Deploy is called, so
+      # calling it while a stale edge still serves the previous remoteEntry.js
+      # pins the old bytes again. Poll the plain URL (no cache-buster: that is
+      # what the platform fetches) until it serves this build's bytes. Pages
+      # edges cache for up to 10 minutes.
+      - name: Wait for the CDN to serve this build
+        if: steps.creds.outputs.ok == 'true'
+        run: |
+          ENTRY_URL="${PAGE_URL%/}/remoteEntry.js"
+          for attempt in $(seq 1 60); do
+            got=$(curl -fsSL --max-time 30 "$ENTRY_URL" | sha256sum | cut -d' ' -f1) || got=""
+            if [ "$got" = "$ENTRY_SHA256" ]; then
+              echo "CDN serves this build's remoteEntry.js (attempt $attempt)."
+              exit 0
+            fi
+            echo "attempt $attempt: CDN still serves other bytes; waiting 20s"
+            sleep 20
+          done
+          echo "::error::After 20 minutes $ENTRY_URL still does not serve this build's remoteEntry.js, so Deploy was not called (the platform would have pinned the old bytes). Re-run this job once the CDN has caught up."
+          exit 1
+
+      - name: Deploy the new version to the platform
+        if: steps.creds.outputs.ok == 'true'
+        run: |
+          set -euo pipefail
+          url="${FLOW_API_BASE_URL%/}/ns-api/v2/ui-extensions/registry/${FLOW_APP_ID}/deploy"
+          # The token goes in through a header file, never on the command line
+          # or in the log.
+          if ! body=$(curl --fail-with-body -sS --max-time 300 -X POST "$url" \
+              -H @<(printf 'Authorization: Bearer %s\n' "$FLOW_API_TOKEN") \
+              -H 'Content-Type: application/json' -H 'Accept: application/json' \
+              --data '{}'); then
+            echo "::error::Deploy for $FLOW_APP_ID failed: $body"
+            exit 1
+          fi
+          echo "$body" | jq -c '{version, status, promoted, unchanged}' || true
+          status=$(jq -r '.status // empty' <<<"$body")
+          version=$(jq -r '.version // empty' <<<"$body")
+          if [ "$(jq -r '.unchanged // false' <<<"$body")" = "true" ]; then
+            if [ "$BUMPED" = "true" ]; then
+              echo "::error::The platform answered unchanged: the remoteEntry.js it fetched hashes to the pin already in force (version $version), so the API still sees the old bytes and submitted nothing. Hosts will fail the integrity check on the new bundle until it is deployed. Re-run this job once every CDN edge serves the new build."
+              exit 1
+            fi
+            echo "::notice::Already up to date: the platform's pin (version $version) matches the published bytes."
+            exit 0
+          fi
+          if [ "$(jq -r '.promoted // false' <<<"$body")" != "true" ]; then
+            echo "::error::Version $version came back ${status:-with no status} and was not promoted; the previous version stays live. Expand the app's row in Registered Apps to read the findings."
+            exit 1
+          fi
+          echo "::notice::Version $version deployed to the platform: $status and promoted."
