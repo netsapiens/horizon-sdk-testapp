@@ -15,7 +15,7 @@ name: Deploy to GitHub Pages
 # versions resolving forever, because the platform pins a hash of the exact bytes
 # at a URL. Once the URL stopped carrying the version there was nothing left to
 # accumulate, so the branch strategy and its guard went with it. This workflow is
-# now identical in shape to horizon-sdk-demo's.
+# now the same shape as flow-sdk-demo's (Pages, then platform-deploy).
 #
 # The trade being made: overwriting this path DOES break every host still holding
 # the old pin until the new version is submitted and promoted. That window is
@@ -42,19 +42,19 @@ permissions:
   pages: write
   id-token: write
 
-# One in-flight deploy at a time; don't cancel a running publish.
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Builds run one at a time, in push order, so their Pages deploys queue in
+    # push order too. A pending build replaced by a newer push is superseded by
+    # it (the newer one contains its commits); a running one is never cancelled.
+    concurrency:
+      group: pages-build
+      cancel-in-progress: false
     outputs:
-      # Read by platform-deploy: whether this push moved the version, and the
-      # hash of the remoteEntry.js it built, to know when the CDN serves it.
-      bumped: ${{ steps.guard.outputs.bumped }}
-      entry-sha256: ${{ steps.entry.outputs.sha256 }}
+      # Read by platform-deploy: the SRI of the remoteEntry.js this run built,
+      # to know when the CDN serves it and whether the platform pins it.
+      entry-sri: ${{ steps.entry.outputs.sri }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,7 +72,7 @@ jobs:
 
       - name: Record the built remoteEntry.js hash
         id: entry
-        run: echo "sha256=$(sha256sum dist/remoteEntry.js | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        run: echo "sri=sha384-$(openssl dgst -sha384 -binary dist/remoteEntry.js | base64 -w0)" >> "$GITHUB_OUTPUT"
 
       # The full contract checker shipped in @netsapiens/flow-sdk, run through its
       # `flow-verify-bundle` bin. Catching a violation here beats a rejected
@@ -95,7 +95,6 @@ jobs:
       # a stable URL keeps no history to diff against — the live bytes are simply
       # whatever shipped last.
       - name: Refuse to ship changed bytes under an unchanged version
-        id: guard
         env:
           # The tip of main before this push. Comparing against HEAD~1 instead
           # refused a push of two commits whose first one bumped the version.
@@ -109,7 +108,6 @@ jobs:
           echo "comparing against $BASE"
           PREV_VERSION=$(git show "$BASE":package.json 2>/dev/null | node -p "try{JSON.parse(require('fs').readFileSync(0,'utf8')).version}catch(e){''}" || echo "")
           THIS_VERSION=$(node -p "require('./package.json').version")
-          if [ "$PREV_VERSION" != "$THIS_VERSION" ]; then echo "bumped=true" >> "$GITHUB_OUTPUT"; fi
 
           if [ -z "$PREV_VERSION" ]; then
             echo "No previous package.json (first build?) — nothing to compare."
@@ -166,6 +164,10 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    # One in-flight Pages publish at a time; don't cancel a running publish.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -179,17 +181,25 @@ jobs:
   # enforcing the previous bytes' hash against the new ones at the same URL, and
   # every host fails its integrity check in silence. This job presses Deploy
   # (POST /ns-api/v2/ui-extensions/registry/<id>/deploy) once Pages serves the
-  # new remoteEntry.js. The endpoint is idempotent by bytes: when what it fetches
-  # hashes to the pin already in force it answers `unchanged` and submits
-  # nothing, which after a version bump means it read the old bundle — so that
-  # answer fails the job instead of passing as "already up to date".
+  # new remoteEntry.js, then reads the registry back and passes only when the
+  # pin in force is this build's sha384. It runs on every push, not only on a
+  # version bump: a bumping run can be cancelled in the queue, or its Pages
+  # deploy can fail, and the next push then publishes those bytes. Deploy is
+  # idempotent by bytes, so on a push that shipped nothing new it answers
+  # `unchanged`, the pin already matches, and the job passes.
   platform-deploy:
     needs: [build, deploy]
-    # A push that kept the version shipped no new bytes (the guard refuses
-    # anything else), so there is nothing to submit. A manual run always submits.
-    if: needs.build.outputs.bumped == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Covers the 15-minute CDN wait, the 10-minute Deploy retry window, one
+    # last 300-second Deploy call that starts just inside it, and the registry
+    # reads, so the steps' own error messages always print.
+    timeout-minutes: 40
+    # Its own group, so its waiting never holds back the next Pages publish. A
+    # newer run's platform-deploy replaces this one: it checks newer bytes, and
+    # this one's poll can no longer succeed once those are live.
+    concurrency:
+      group: platform-deploy
+      cancel-in-progress: true
     permissions: {}
     env:
       FLOW_API_BASE_URL: ${{ vars.FLOW_API_BASE_URL }}
@@ -198,14 +208,13 @@ jobs:
       # (`appId` in src/integration/zones.manifest.json).
       FLOW_APP_ID: ${{ vars.FLOW_APP_ID || 'minimal-remote' }}
       PAGE_URL: ${{ needs.deploy.outputs.page_url }}
-      ENTRY_SHA256: ${{ needs.build.outputs.entry-sha256 }}
-      BUMPED: ${{ needs.build.outputs.bumped }}
+      ENTRY_SRI: ${{ needs.build.outputs.entry-sri }}
     steps:
       - name: Check the platform credentials are configured
         id: creds
         run: |
           if [ -z "$FLOW_API_TOKEN" ] || [ -z "$FLOW_API_BASE_URL" ]; then
-            echo "::notice title=Platform deploy skipped::Pages is live, but the platform was not told to re-verify it, so it still pins the previous bytes. To submit automatically, add the repository secret FLOW_API_TOKEN (a Flow API bearer token allowed to deploy this app) and the repository variable FLOW_API_BASE_URL (the Flow server origin, e.g. https://flow.example.com). FLOW_APP_ID is optional (defaults to $FLOW_APP_ID). Until then, press Deploy on the app's row in Registered Apps."
+            echo "::notice title=Platform deploy skipped::Pages is live, but the platform was not told to re-verify it, so it may still pin the previous bytes. To submit automatically, add the repository secret FLOW_API_TOKEN (a Flow API key, not a login token, which expires after 4 hours: Reseller scope, created with allowed-models = horizon_extension_version,horizon_extensions; a platform-global app, reseller '*', needs a Super User key) and the repository variable FLOW_API_BASE_URL (the Flow server origin, e.g. https://flow.example.com). FLOW_APP_ID is optional (defaults to $FLOW_APP_ID). Until then, press Deploy on the app's row in Registered Apps."
             echo "ok=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -220,46 +229,96 @@ jobs:
       - name: Wait for the CDN to serve this build
         if: steps.creds.outputs.ok == 'true'
         run: |
+          set -uo pipefail
           ENTRY_URL="${PAGE_URL%/}/remoteEntry.js"
-          for attempt in $(seq 1 60); do
-            got=$(curl -fsSL --max-time 30 "$ENTRY_URL" | sha256sum | cut -d' ' -f1) || got=""
-            if [ "$got" = "$ENTRY_SHA256" ]; then
+          deadline=$((SECONDS + 900))
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
+            got="sha384-$(curl -fsSL --max-time 30 "$ENTRY_URL" | openssl dgst -sha384 -binary | base64 -w0)" || got=""
+            if [ "$got" = "$ENTRY_SRI" ]; then
               echo "CDN serves this build's remoteEntry.js (attempt $attempt)."
               exit 0
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::After 15 minutes $ENTRY_URL still does not serve this build's remoteEntry.js, so Deploy was not called (the platform would have pinned the old bytes). Re-run this job once the CDN has caught up."
+              exit 1
             fi
             echo "attempt $attempt: CDN still serves other bytes; waiting 20s"
             sleep 20
           done
-          echo "::error::After 20 minutes $ENTRY_URL still does not serve this build's remoteEntry.js, so Deploy was not called (the platform would have pinned the old bytes). Re-run this job once the CDN has caught up."
-          exit 1
 
-      - name: Deploy the new version to the platform
+      # Deploy's answer alone cannot settle it: `unchanged` is right when the pin
+      # is already this build (a re-run, a hand-pressed Deploy, a push with no
+      # new bytes) and wrong when the API's own fetch hit a stale edge, and a
+      # stale fetch can even re-promote the old bytes as a fresh version. So
+      # whatever Deploy answers, read the registry and compare its pin with this
+      # build's SRI. On a mismatch, retry Deploy with backoff (30s doubling to
+      # 120s, far under the 10-per-minute limit per extension) for 10 minutes.
+      - name: Deploy and confirm the platform pins this build
         if: steps.creds.outputs.ok == 'true'
         run: |
-          set -euo pipefail
-          url="${FLOW_API_BASE_URL%/}/ns-api/v2/ui-extensions/registry/${FLOW_APP_ID}/deploy"
+          set -uo pipefail
+          base="${FLOW_API_BASE_URL%/}/ns-api/v2/ui-extensions/registry/${FLOW_APP_ID}"
           # The token goes in through a header file, never on the command line
-          # or in the log.
-          if ! body=$(curl --fail-with-body -sS --max-time 300 -X POST "$url" \
+          # or in the log. Prints the body, then the HTTP status on a last line.
+          call() {
+            curl -sS --max-time "$2" -w '\n%{http_code}' -X "$1" "${@:3}" \
               -H @<(printf 'Authorization: Bearer %s\n' "$FLOW_API_TOKEN") \
-              -H 'Content-Type: application/json' -H 'Accept: application/json' \
-              --data '{}'); then
-            echo "::error::Deploy for $FLOW_APP_ID failed: $body"
+              -H 'Accept: application/json' || true
+          }
+          denied() {
+            echo "::error::The platform refused FLOW_API_TOKEN for $FLOW_APP_ID (HTTP $1): $2. Use a Flow API key (a login token expires after 4 hours) with Reseller scope and allowed-models = horizon_extension_version,horizon_extensions; a platform-global app (reseller '*') needs a Super User key."
             exit 1
-          fi
-          echo "$body" | jq -c '{version, status, promoted, unchanged}' || true
-          status=$(jq -r '.status // empty' <<<"$body")
-          version=$(jq -r '.version // empty' <<<"$body")
-          if [ "$(jq -r '.unchanged // false' <<<"$body")" = "true" ]; then
-            if [ "$BUMPED" = "true" ]; then
-              echo "::error::The platform answered unchanged: the remoteEntry.js it fetched hashes to the pin already in force (version $version), so the API still sees the old bytes and submitted nothing. Hosts will fail the integrity check on the new bundle until it is deployed. Re-run this job once every CDN edge serves the new build."
+          }
+          case "$ENTRY_SRI" in
+            sha384-?*) ;;
+            *) echo "::error::The build job did not pass on this build's SRI (got '$ENTRY_SRI'), so there is nothing to compare the platform's pin with."; exit 1 ;;
+          esac
+          deadline=$((SECONDS + 600))
+          delay=30
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
+            out=$(call POST 300 "$base/deploy" -H 'Content-Type: application/json' --data '{}')
+            code=${out##*$'\n'}
+            body=${out%$'\n'*}
+            [ -n "$code" ] || code=000
+            case "$code" in
+              401 | 403) denied "$code" "$body" ;;
+              2??) jq -c '{version, status, promoted, unchanged}' <<<"$body" 2>/dev/null || echo "$body" ;;
+              *) echo "attempt $attempt: Deploy answered HTTP $code: $body" ;;
+            esac
+
+            out=$(call GET 30 "$base")
+            rcode=${out##*$'\n'}
+            pinned=$(jq -r '.integrity_hash // empty' <<<"${out%$'\n'*}" 2>/dev/null) || pinned=""
+            case "$rcode" in 401 | 403) denied "$rcode" "${out%$'\n'*}" ;; esac
+            if [ "$rcode" = 200 ] && [ "${pinned#sha384-}" = "${ENTRY_SRI#sha384-}" ]; then
+              version=$(jq -r '.version // empty' <<<"$body" 2>/dev/null) || version=""
+              if [ "$(jq -r '.unchanged // false' <<<"$body" 2>/dev/null)" = "true" ]; then
+                echo "::notice::Already deployed: the platform pins this build's remoteEntry.js (version ${version:-unknown})."
+              else
+                echo "::notice::Deployed: the platform pins this build's remoteEntry.js (version ${version:-unknown}, $(jq -r '.status // "no status"' <<<"$body" 2>/dev/null))."
+              fi
+              exit 0
+            fi
+            echo "attempt $attempt: the registry pins ${pinned:-nothing readable (HTTP $rcode)}, not this build's $ENTRY_SRI"
+
+            # A verdict on these bytes that was not promoted will not change on
+            # a retry: the findings are real.
+            if [ "${code:0:1}" = 2 ] && [ "$(jq -r '.unchanged // false' <<<"$body" 2>/dev/null)" != "true" ] \
+                && [ "$(jq -r '.promoted // false' <<<"$body" 2>/dev/null)" != "true" ]; then
+              echo "::error::Version $(jq -r '.version // "?"' <<<"$body") came back $(jq -r '.status // "with no status"' <<<"$body") and was not promoted; the previous version stays live. Expand the app's row in Registered Apps to read the findings."
               exit 1
             fi
-            echo "::notice::Already up to date: the platform's pin (version $version) matches the published bytes."
-            exit 0
-          fi
-          if [ "$(jq -r '.promoted // false' <<<"$body")" != "true" ]; then
-            echo "::error::Version $version came back ${status:-with no status} and was not promoted; the previous version stays live. Expand the app's row in Registered Apps to read the findings."
-            exit 1
-          fi
-          echo "::notice::Version $version deployed to the platform: $status and promoted."
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              why="Its fetch of remoteEntry.js most likely keeps hitting a stale CDN edge."
+              [ "${code:0:1}" = 2 ] || why="Deploy itself last failed with HTTP $code."
+              echo "::error::After $attempt Deploy calls over 10 minutes the platform still pins ${pinned:-nothing readable} for $FLOW_APP_ID, not this build's $ENTRY_SRI. $why Hosts fail the integrity check on the new bundle until it is deployed: re-run this job, or press Deploy in Registered Apps, once every edge serves the new build."
+              exit 1
+            fi
+            echo "retrying Deploy in ${delay}s"
+            sleep "$delay"
+            delay=$((delay * 2 > 120 ? 120 : delay * 2))
+          done
