@@ -244,8 +244,11 @@ npm run build && npm run verify
 
 ## Then submit
 
-Submission is automatic from the Registered Apps UI. The API form, if you need it
-without a UI:
+The Pages workflow submits automatically once its credentials are configured; see
+[Deploying to the platform from CI](README.md#deploying-to-the-platform-from-ci).
+Otherwise press **Deploy** in Registered Apps. The API form the workflow uses is
+`POST /ns-api/v2/ui-extensions/registry/<id>/deploy` with an empty `{}` body; the
+older form below predates the `/registry` routes:
 
 ```bash
 curl -X POST "https://<portal>/ns-api/v2/ui-extensions/<id>/versions" \
