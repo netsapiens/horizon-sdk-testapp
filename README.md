@@ -33,6 +33,26 @@ The build writes the flow-sdk 0.4 **build stamp** into `remoteEntry.js`, and the
 Pages workflow keeps the previous two releases' chunks live. Both are described
 in [PUBLISHING.md](PUBLISHING.md).
 
+## The flow-sdk 0.4.2 surfaces
+
+Flow 46.0 and flow-sdk 0.4.2 added surfaces an app can contribute to. The test
+app covers each, from `src/integration/v042.js` (inline literals, which the
+platform's analyser reads) and the matching manifest sections:
+
+| Surface | Where it shows | Test id |
+| --- | --- | --- |
+| Comms rail tab (`comm-rail-tabs`) | The rail, after Meet, on every page; shows the current call or `none` (`data-call`) | `sdk-testapp-tab-rail` |
+| Console tab (`attendant-console-tabs`) | The rail's Console mode, beside Call queues | `sdk-testapp-tab-console` |
+| Edit panel tab (`form-tabs`, `site`) | Edit site, after Basic. Ticking "Refuse the next save" makes Save refuse with "Test App refused this save" (`onValidate`) and leaving ask to discard (`isDirty`) | `sdk-testapp-tab-site`, `sdk-testapp-tab-site-refuse` |
+| A page group of the app's own | Apps › SDK Test App group › Nested page (`/apps/sdk-testapp-group/nested`) | `sdk-testapp-page-group` |
+| A page in Flow's own group | A domain's Call center (`/manage/<domain>/call-center/sdk-testapp`) | `sdk-testapp-page-native-group` |
+| Dashboard widget | Add it from Customize on the Manage or domain dashboard; shows whether it got `context.api` | `sdk-testapp-widget-dashboard`, `sdk-testapp-widget-dashboard-api` |
+| Detail table column (`user-phones-columns`) | A user's detail page, Phones | `sdk-testapp-col-testapp-phones-marker` |
+| Side panel footer | The header action's panel: a Close in the pinned footer | `sdk-testapp-panel-close` |
+| Row action menu label | The ★ row action, when it lands in the row's ⋮, reads "Test App" | `sdk-testapp-ext-row-action` |
+
+On a Flow before 46.0 these are ignored and the rest of the app works as before.
+
 ## The SRI tamper test
 
 Proves the browser *enforces* chunk integrity rather than merely that webpack
@@ -71,7 +91,7 @@ The `/apps/sdk-testapp` page carries a live-data bench, driven by the `streams`
 section of `src/integration/zones.manifest.json`:
 
 1. **SDK checks** — the bundle was built against the Flow SDK version the manifest
-   names (`sdkVersion`, 0.4.0), every `sdk.streams` method of the 0.3.x contract
+   names (`sdkVersion`, 0.4.2), every `sdk.streams` method of the 0.3.x contract
    is present, `sdk.sendNotification` is there, and the 0.2.x stream API is gone.
 2. **Subscribe** opens seven streams covering every grant a normal user can hold:
    presence, own user record, device registration, own extension's calls, own

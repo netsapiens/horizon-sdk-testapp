@@ -22,10 +22,11 @@ import {
   DOMAIN_ROUTE,
   EXTENSIONS,
   ROUTES as ZONE_ROUTES,
-  buildColumn,
+  buildColumns,
   manifest,
   sdkRef,
 } from './integration/zones.js';
+import { registerV042, unregisterV042 } from './integration/v042.js';
 import { StreamsPanel, contextRef } from './integration/streams.js';
 import { NotificationsPanel } from './integration/notifications.js';
 
@@ -152,7 +153,7 @@ const ROUTES = ZONE_ROUTES.map(function (r) {
 
 // Built once at module scope, not per render: registerDynamicColumn stores the
 // object, and a fresh identity on every render would churn the host's registry.
-const column = buildColumn();
+const columns = buildColumns();
 
 
 /**
@@ -250,12 +251,21 @@ export default function App(flowContext) {
         // The dynamic column is a THIRD registration kind, not a zone extension:
         // the host merges it into a DataTable rather than mounting it into a
         // zone, so it goes through its own SDK call and its own teardown.
-        if (!cancelled) sdk.registerDynamicColumn(column);
+        columns.forEach(function (column) {
+          if (!cancelled) sdk.registerDynamicColumn(column);
+        });
         if (!cancelled) {
           log.info(
             '[' + APP_ID + '] registered ' + (ROUTES.length + 1) + ' routes, ' +
-              EXTENSIONS.length + ' zone extensions, 1 dynamic column via SDK',
+              EXTENSIONS.length + ' zone extensions, ' + columns.length + ' dynamic columns via SDK',
           );
+        }
+        // The flow-sdk 0.4.2 surfaces (Flow 46.0): tabs, a page group and a
+        // page in Flow's own group, a dashboard widget. See integration/v042.js.
+        if (!cancelled) {
+          await registerV042(sdk, pageFor, function () {
+            return cancelled;
+          });
         }
       })();
 
@@ -269,7 +279,10 @@ export default function App(flowContext) {
         EXTENSIONS.forEach(function (ext) {
           sdk.unregisterDynamicExtension(ext.id);
         });
-        sdk.unregisterDynamicColumn(column.id);
+        columns.forEach(function (column) {
+          sdk.unregisterDynamicColumn(column.id);
+        });
+        unregisterV042(sdk);
       };
     },
     [sdk, DomainPage],

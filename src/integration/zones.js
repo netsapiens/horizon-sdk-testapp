@@ -41,9 +41,16 @@ export { manifest };
  */
 export const sdkRef = { current: null };
 
-/** Look up a manifest entry by id, across all three collections. */
-function entry(id) {
-  const all = [].concat(manifest.extensions, manifest.routes, manifest.columns);
+/** Look up a manifest entry by id, across every collection. */
+export function entry(id) {
+  const all = [].concat(
+    manifest.extensions,
+    manifest.routes,
+    manifest.columns,
+    manifest.tabs || [],
+    manifest.navigation || [],
+    manifest.widgets || [],
+  );
   const found = all.find(function (e) {
     return e.id === id;
   });
@@ -63,7 +70,7 @@ function entry(id) {
  * is untouched and the marker sits on a real, visible box. A component that
  * renders null has no marker, which is the accurate signal for an inactive zone.
  */
-function marker(id) {
+export function marker(id) {
   const e = entry(id);
   return { 'data-testid': e.testId, 'data-zone': e.zone };
 }
@@ -163,8 +170,21 @@ function actionsFor(id, label, options) {
         // The header action doubles as the side-tray opener — see sdkRef. An
         // action's context carries no SDK handle (by design: it is page state,
         // not capability), so this still goes through the module-level ref.
+        //
+        // Its footer Close is DECLARED (flow-sdk 0.4.2, Flow 46.0): Flow draws it
+        // in the panel's pinned footer, where its own panels have theirs. No
+        // onClick: a footer button without one closes the panel.
         if (id === 'testapp-header-action' && sdkRef.current) {
-          sdkRef.current.openSidePanel({ title: 'SDK Test App' });
+          sdkRef.current.openSidePanel({
+            title: 'SDK Test App',
+            actions: [
+              {
+                id: 'close',
+                label: 'Close',
+                'data-testid': manifest.panelFooter.closeTestId,
+              },
+            ],
+          });
         }
       },
     },
@@ -276,6 +296,10 @@ export const EXTENSIONS = manifest.extensions.map(function (e) {
     config.component = COMPONENTS[e.id];
   }
 
+  // A row action's text in the row's ⋮ (flow-sdk 0.4.2, Flow 46.0): a
+  // component with no inline slot goes into the menu, labelled with this.
+  if (e.menuLabel) config.label = e.menuLabel;
+
   // Declared only where the manifest says so — see the note there. Omitted
   // means "inherit the gate of the page I render on", which is the right
   // default and not the same as declaring something permissive.
@@ -328,8 +352,11 @@ export const DOMAIN_ROUTE = {
  * reaches the grid at all, and a value that depends on tenant data would fail on
  * a tenant that has none — which is a data problem reported as a zone failure.
  */
-export function buildColumn() {
-  const c = manifest.columns[0];
+export function buildColumns() {
+  return manifest.columns.map(buildColumn);
+}
+
+function buildColumn(c) {
   const Cell = chipWidget(c.id, 'testapp', 'span');
   return {
     id: manifest.appId + '.' + c.id,
