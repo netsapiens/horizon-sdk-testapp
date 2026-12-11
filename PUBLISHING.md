@@ -244,14 +244,16 @@ npm run build && npm run verify
 
 ## Then submit
 
-Submission is automatic from the Registered Apps UI. The API form, if you need it
-without a UI:
+The Pages workflow submits automatically once its credentials are configured; see
+[Deploying to the platform from CI](README.md#deploying-to-the-platform-from-ci).
+Otherwise press **Deploy** in Registered Apps, or call the endpoint the workflow
+uses. The body is empty: the platform fetches the registered URL and computes the
+pin itself.
 
 ```bash
-curl -X POST "https://<portal>/ns-api/v2/ui-extensions/<id>/versions" \
-  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
-  -d '{"version":"1.0.4",
-       "remote_entry_url":"https://netsapiens.github.io/horizon-sdk-testapp/remoteEntry.js"}'
+curl -X POST "https://<portal>/ns-api/v2/ui-extensions/registry/<id>/deploy" \
+  -H "Authorization: Bearer <api-key>" -H "Content-Type: application/json" \
+  -d '{}'
 ```
 
 The origin must be on the platform's `approved_cdn_origins` allowlist —

@@ -55,7 +55,7 @@ On a Flow before 46.0 these are ignored and the rest of the app works as before.
 
 ## The SRI tamper test
 
-Proves the browser *enforces* chunk integrity rather than merely that webpack
+Proves the browser _enforces_ chunk integrity rather than merely that webpack
 emitted the values.
 
 ```bash
@@ -144,6 +144,52 @@ or a computed name it would not be found. Sending is fire-and-forget: if the
 host refuses it (the capability switched off in SDK Settings, or a host or
 server without app notifications), the browser console says why and
 nothing arrives.
+
+## Deploying to the platform from CI
+
+Publishing to Pages is only half a release: until Deploy is called, the platform
+keeps enforcing the previous bytes' hash against the new ones at the same URL.
+When the credentials below are configured, the Pages workflow calls it
+itself: its `platform-deploy` job runs after the Pages deploy on every push to
+`main` (and on every manual run), polls `<pages-url>/remoteEntry.js` until it
+serves the exact bytes this run built (up to 15 minutes, which covers the Pages
+edge cache), then calls Deploy:
+
+```
+POST <FLOW_API_BASE_URL>/ns-api/v2/ui-extensions/registry/<FLOW_APP_ID>/deploy
+Authorization: Bearer <FLOW_API_TOKEN>
+{}
+```
+
+Whatever Deploy answers, the job then reads
+`GET <FLOW_API_BASE_URL>/ns-api/v2/ui-extensions/registry/<FLOW_APP_ID>` and
+**passes only when its `integrity_hash` is this build's sha384**. Deploy is
+idempotent by bytes, so a push that shipped nothing new gets `unchanged` with the
+pin already matching, and passes as "already deployed"; so do a re-run and a
+Deploy someone pressed by hand. On a mismatch (the platform's own fetch hit a
+CDN edge still serving the old bytes) it calls Deploy again with backoff for 10
+minutes, well under the limit of 10 per minute per extension, then fails. It
+also fails at once on a version that was not promoted (`rejected`) and on a 401
+or 403.
+
+| Name                | Kind                | Value                                                                                                 |
+| ------------------- | ------------------- | ----------------------------------------------------------------------------------------------------- |
+| `FLOW_API_TOKEN`    | repository secret   | A Flow **API key** with Reseller scope (see below).                                                   |
+| `FLOW_API_BASE_URL` | repository variable | The Flow server origin, e.g. `https://flow.example.com` (no `/ns-api` suffix).                        |
+| `FLOW_APP_ID`       | repository variable | Optional. The registry id; defaults to `minimal-remote`, the kebab-case form of the `webpack_module`. |
+
+Make `FLOW_API_TOKEN` an **API key**, not a login access token: a login token
+expires after 4 hours, and every later release would then get a 401 after Pages
+had already replaced the bytes. Give it Reseller scope and create it with
+`allowed-models = horizon_extension_version,horizon_extensions`: Deploy is the
+first, the registry read that confirms the pin is the second, and the key can
+touch nothing else. If the app is registered platform-global (`reseller='*'`), a
+reseller key gets a 403, because `_canManageExtension` refuses resellers on
+those: use a Super User key instead.
+
+Without `FLOW_API_TOKEN` or `FLOW_API_BASE_URL` the job skips its steps and
+leaves a notice on the run saying what to configure; press **Deploy** by hand
+until then. The token is never written to the log.
 
 ## What this app is not
 
